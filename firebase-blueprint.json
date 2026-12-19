@@ -1,0 +1,146 @@
+{
+  "entities": {
+    "Notebook": {
+      "title": "Notebook",
+      "description": "A user-owned vocabulary notebook container.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the notebook owner."
+        },
+        "name": {
+          "type": "string",
+          "description": "Editable title of the notebook (1-80 characters)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp populated via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification timestamp populated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "name", "createdAt", "updatedAt"]
+    },
+    "VocabEntry": {
+      "title": "VocabEntry",
+      "description": "A structured 7-column vocabulary word entry inside a user's notebook.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the entry owner."
+        },
+        "notebookId": {
+          "type": "string",
+          "description": "Document ID of the parent Notebook under users/{userId}/notebooks."
+        },
+        "word": {
+          "type": "string",
+          "description": "Target vocabulary word (1-120 characters)."
+        },
+        "pronunciation": {
+          "type": "string",
+          "description": "IPA phonetic transcription (0-160 characters)."
+        },
+        "audioUrl": {
+          "type": "string",
+          "description": "Optional dictionary MP3 audio URL (0-500 characters)."
+        },
+        "wordFamily": {
+          "type": "array",
+          "description": "Related word forms tagged by part of speech (up to 20 items)."
+        },
+        "meaning": {
+          "type": "string",
+          "description": "Concise definition(s) with part-of-speech badges (0-1000 characters)."
+        },
+        "synonyms": {
+          "type": "array",
+          "description": "List of synonyms (up to 20 items)."
+        },
+        "antonyms": {
+          "type": "array",
+          "description": "List of antonyms (up to 20 items)."
+        },
+        "collocations": {
+          "type": "array",
+          "description": "Common word pairings and collocations (up to 20 items)."
+        },
+        "example": {
+          "type": "string",
+          "description": "1-2 natural example sentences using the target word (0-1000 characters)."
+        },
+        "masteryStatus": {
+          "type": "string",
+          "enum": ["NEW", "LEARNING", "MASTERED"],
+          "description": "Learner mastery progress status."
+        },
+        "srsIntervalDays": {
+          "type": "number",
+          "description": "Optional Anki SM-2 review interval in days (0 to 36500)."
+        },
+        "srsEaseFactor": {
+          "type": "number",
+          "description": "Optional Anki SM-2 ease factor (1.3 to 3.0, default 2.5)."
+        },
+        "srsRepetitions": {
+          "type": "integer",
+          "description": "Optional count of consecutive successful spaced-repetition reviews."
+        },
+        "srsLapses": {
+          "type": "integer",
+          "description": "Optional count of times the learner rated this card Again."
+        },
+        "srsDueAtMillis": {
+          "type": "integer",
+          "description": "Optional UTC epoch milliseconds when the card is next due for review."
+        },
+        "srsLastReviewedAtMillis": {
+          "type": "integer",
+          "description": "Optional UTC epoch milliseconds of the most recent spaced-repetition review."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp populated via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification timestamp populated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "notebookId",
+        "word",
+        "pronunciation",
+        "audioUrl",
+        "wordFamily",
+        "meaning",
+        "synonyms",
+        "antonyms",
+        "collocations",
+        "example",
+        "masteryStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/notebooks/{notebookId}": {
+      "schema": { "$ref": "#/entities/Notebook" },
+      "description": "User-scoped vocabulary notebooks."
+    },
+    "/users/{userId}/entries/{entryId}": {
+      "schema": { "$ref": "#/entities/VocabEntry" },
+      "description": "User-scoped structured vocabulary entries belonging to a notebook."
+    }
+  }
+}

@@ -1,0 +1,38 @@
+*.iml
+.gradle
+.kotlin
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+.env
+debug.keystore
+*-debug.log
+
+# Signing keystores & certificates (never commit production signing keys)
+*.jks
+*.keystore
+*.p12
+*.pfx
+!debug.keystore.base64
+
+# User-provided offline dictionary databases (never commit third-party copyrighted data)
+*.sqlite
+*.sqlite3
+*.sqlite.xz
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+
+# Scratch uploaded attachment docs
+public/assets/aistudio/

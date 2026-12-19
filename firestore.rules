@@ -1,0 +1,156 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable hardened primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidStringList(listVal, maxItems) {
+      return listVal is list &&
+             listVal.size() <= maxItems &&
+             (listVal.size() == 0 || listVal[0] is string);
+    }
+
+    // Entity validation blueprints
+    function isValidNotebook(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 80 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidSrsFields(data) {
+      return (!('srsIntervalDays' in data) || (data.srsIntervalDays is number && data.srsIntervalDays >= 0 && data.srsIntervalDays <= 36500)) &&
+             (!('srsEaseFactor' in data) || (data.srsEaseFactor is number && data.srsEaseFactor >= 1.3 && data.srsEaseFactor <= 3.0)) &&
+             (!('srsRepetitions' in data) || (data.srsRepetitions is int && data.srsRepetitions >= 0 && data.srsRepetitions <= 100000)) &&
+             (!('srsLapses' in data) || (data.srsLapses is int && data.srsLapses >= 0 && data.srsLapses <= 100000)) &&
+             (!('srsDueAtMillis' in data) || (data.srsDueAtMillis is int && data.srsDueAtMillis >= 0)) &&
+             (!('srsLastReviewedAtMillis' in data) || (data.srsLastReviewedAtMillis is int && data.srsLastReviewedAtMillis >= 0));
+    }
+
+    function isValidEntry(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             isValidId(data.notebookId) &&
+             data.word is string &&
+             data.word.size() >= 1 &&
+             data.word.size() <= 120 &&
+             data.pronunciation is string &&
+             data.pronunciation.size() <= 160 &&
+             data.audioUrl is string &&
+             data.audioUrl.size() <= 500 &&
+             isValidStringList(data.wordFamily, 20) &&
+             data.meaning is string &&
+             data.meaning.size() <= 1000 &&
+             isValidStringList(data.synonyms, 20) &&
+             isValidStringList(data.antonyms, 20) &&
+             isValidStringList(data.collocations, 20) &&
+             data.example is string &&
+             data.example.size() <= 1000 &&
+             data.masteryStatus in ['NEW', 'LEARNING', 'MASTERED'] &&
+             isValidSrsFields(data) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    // User-scoped vocabulary notebooks
+    match /users/{userId}/notebooks/{notebookId} {
+      allow get: if isOwner(userId) && isValidId(notebookId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(notebookId) &&
+                       incoming().keys().hasAll(['userId', 'name', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'createdAt', 'updatedAt']) &&
+                       isValidNotebook(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(notebookId) &&
+                       isValidNotebook(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(notebookId);
+    }
+
+    // User-scoped vocabulary entries
+    match /users/{userId}/entries/{entryId} {
+      allow get: if isOwner(userId) && isValidId(entryId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(entryId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'notebookId', 'word', 'pronunciation', 'audioUrl',
+                         'wordFamily', 'meaning', 'synonyms', 'antonyms', 'collocations',
+                         'example', 'masteryStatus', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'notebookId', 'word', 'pronunciation', 'audioUrl',
+                         'wordFamily', 'meaning', 'synonyms', 'antonyms', 'collocations',
+                         'example', 'masteryStatus',
+                         'srsIntervalDays', 'srsEaseFactor', 'srsRepetitions', 'srsLapses',
+                         'srsDueAtMillis', 'srsLastReviewedAtMillis',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidEntry(incoming(), userId) &&
+                       existsAfter(/databases/$(database)/documents/users/$(userId)/notebooks/$(incoming().notebookId));
+
+      allow update: if isOwner(userId) &&
+                       isValidId(entryId) &&
+                       isValidEntry(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().notebookId == existing().notebookId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action 1: Update mastery status only
+                         incoming().diff(existing()).affectedKeys().hasOnly(['masteryStatus', 'updatedAt']) ||
+                         // Action 2: Edit entry linguistic fields / auto-fill
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'word', 'pronunciation', 'audioUrl', 'wordFamily', 'meaning',
+                           'synonyms', 'antonyms', 'collocations', 'example', 'masteryStatus', 'updatedAt'
+                         ]) ||
+                         // Action 3: Anki spaced repetition study review update
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'masteryStatus', 'srsIntervalDays', 'srsEaseFactor', 'srsRepetitions',
+                           'srsLapses', 'srsDueAtMillis', 'srsLastReviewedAtMillis', 'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(entryId);
+    }
+  }
+}

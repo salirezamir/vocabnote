@@ -1,0 +1,6 @@
+{
+  "name": "Vocab Notebook",
+  "description": "Structured vocabulary notebook with Free Dictionary and Datamuse auto-fill, Gemini AI smart-fill, word-to-voice pronunciation, study tools, and cloud sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

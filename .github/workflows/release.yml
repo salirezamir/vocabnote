@@ -1,0 +1,215 @@
+name: Release Android APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag to publish (e.g., v1.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build & Publish APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version from Git tag
+        id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+
+          # Ensure tag starts with 'v'
+          if [[ "$TAG" != v* ]]; then
+            TAG="v${TAG}"
+          fi
+
+          VERSION_NAME="${TAG#v}"
+          IS_PRERELEASE="false"
+          if [[ "$VERSION_NAME" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          # Compute monotonic numeric versionCode from semantic version (major*10000 + minor*100 + patch)
+          if [[ "$VERSION_NAME" =~ ^([0-9]+)\.([0-9]+)(\.([0-9]+))? ]]; then
+            MAJOR=$((10#${BASH_REMATCH[1]}))
+            MINOR=$((10#${BASH_REMATCH[2]}))
+            PATCH=$((10#${BASH_REMATCH[4]:-0}))
+            VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+          else
+            VERSION_CODE="$RUN_NUMBER"
+          fi
+
+          if [ "$VERSION_CODE" -lt 1 ]; then
+            VERSION_CODE=1
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+
+          echo "Resolved release: tag=${TAG}, versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}, prerelease=${IS_PRERELEASE}"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore optional google-services.json from secret
+        shell: bash
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "Restoring app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+          else
+            echo "GOOGLE_SERVICES_JSON_BASE64 not set; continuing with repository configuration."
+          fi
+
+      - name: Run JVM unit tests
+        shell: bash
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:testDebugUnitTest \
+            --tests com.example.DatabaseArchiveDecompressorTest \
+            --tests com.example.LdoceXmlParserTest \
+            --tests com.example.DictionaryPipelineTest \
+            --tests com.example.LocalCloudMergePlannerTest \
+            --tests com.example.VocabWordUniquenessTest \
+            --tests com.example.AnkiStudySchedulerTest \
+            --no-daemon
+
+      - name: Build and sign APK (Release with automatic Debug fallback)
+        id: build
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        run: |
+          mkdir -p dist
+
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "Signing secrets detected — building signed Release APK."
+            KEYSTORE_FILE="${RUNNER_TEMP}/upload-keystore.jks"
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+            export KEYSTORE_PATH="$KEYSTORE_FILE"
+
+            ./gradlew :app:assembleRelease \
+              -PappVersionName="$VERSION_NAME" \
+              -PappVersionCode="$VERSION_CODE" \
+              --no-daemon
+
+            RAW_APK=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)
+            if [ -z "$RAW_APK" ]; then
+              echo "Error: Release APK not found." >&2
+              exit 1
+            fi
+
+            APK_NAME="VocabNotebook-${TAG}-release.apk"
+            BUILD_VARIANT="Signed Release APK"
+            FALLBACK_NOTE=""
+          else
+            echo "Release signing secrets not configured — falling back to installable Debug APK."
+            if [ ! -f debug.keystore ]; then
+              if [ -f debug.keystore.base64 ]; then
+                base64 --decode debug.keystore.base64 > debug.keystore
+              else
+                keytool -genkeypair -v \
+                  -keystore debug.keystore \
+                  -storepass android \
+                  -alias androiddebugkey \
+                  -keypass android \
+                  -keyalg RSA -keysize 2048 -validity 10000 \
+                  -dname "CN=Android Debug,O=Android,C=US"
+              fi
+            fi
+
+            ./gradlew :app:assembleDebug \
+              -PappVersionName="$VERSION_NAME" \
+              -PappVersionCode="$VERSION_CODE" \
+              --no-daemon
+
+            RAW_APK=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)
+            if [ -z "$RAW_APK" ]; then
+              echo "Error: Debug APK not found." >&2
+              exit 1
+            fi
+
+            APK_NAME="VocabNotebook-${TAG}-debug.apk"
+            BUILD_VARIANT="Debug APK (signing secrets not configured)"
+            FALLBACK_NOTE="> **Note:** Built with the debug signing fallback."
+          fi
+
+          cp "$RAW_APK" "dist/${APK_NAME}"
+          (cd dist && sha256sum "${APK_NAME}" > "${APK_NAME}.sha256")
+
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "build_variant=${BUILD_VARIANT}" >> "$GITHUB_OUTPUT"
+          echo "fallback_note=${FALLBACK_NOTE}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vocab-notebook-${{ steps.version.outputs.tag }}
+          path: dist/*
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: Vocab Notebook ${{ steps.version.outputs.tag }}
+          prerelease: ${{ steps.version.outputs.is_prerelease == 'true' }}
+          generate_release_notes: true
+          body: |
+            ## Vocab Notebook ${{ steps.version.outputs.tag }}
+
+            - **Version:** `${{ steps.version.outputs.version_name }}` (code `${{ steps.version.outputs.version_code }}`)
+            - **Artifact:** `${{ steps.build.outputs.apk_name }}`
+            - **Build Type:** ${{ steps.build.outputs.build_variant }}
+
+            ${{ steps.build.outputs.fallback_note }}
+
+            > **Notice:** Google-related features (such as Google Sign-In, Google Cloud sync, and Gemini AI smart-fill) may not work in this release build. Use **Continue Offline** for full on-device notebooks, offline dictionary lookup, and local export/backup.
+
+            ### Installation
+            1. Download `${{ steps.build.outputs.apk_name }}` from **Assets** below.
+            2. Open the APK on your Android device (Android 7.0 / API 24 or higher) and allow installation from your browser or file manager if prompted.
+            3. Optionally verify integrity against `${{ steps.build.outputs.apk_name }}.sha256`.
+          files: |
+            dist/*.apk
+            dist/*.sha256
